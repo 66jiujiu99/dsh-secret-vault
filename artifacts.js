@@ -15,12 +15,18 @@
  *  - executable/script extensions are denied by default; `artifactAllowedExtensions`
  *    is an explicit opt-in override.
  *  - a UTF-8 scan refuses to write bytes that contain a stored credential value.
+ *  - a cloud-synced directory (OneDrive, Dropbox, Google Drive, iCloud Drive, 坚果云 …) is
+ *    never an implicit destination. An `artifactAllowDirs` entry inside one is rejected
+ *    unless it is covered by an `artifactAllowedSyncDirs` entry, and such an entry is
+ *    explicit-only: `artifactDefaultDir` may not point there and it is never chosen as the
+ *    single-directory fallback. See `detectSyncRoots`.
  *
  * `fsOps` exists so the test suite can deterministically inject a failing rename and
  * prove that the temp file is cleaned up. Production always uses node:fs/promises.
  */
 import { createHash, randomBytes } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { readdirSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import * as defaultFs from 'node:fs/promises'
 
@@ -83,18 +89,73 @@ function isInside(root, candidate) {
   return candidate.startsWith(`${root}${sep}`) || candidate.startsWith(`${root}/`)
 }
 
-/** realpath when possible; a not-yet-created path falls back to a normalized absolute path. */
-function realOrResolved(value) {
+/** realpath when possible, reporting whether the path exists; else a normalized absolute path. */
+function probePath(value) {
   const absolute = resolve(String(value ?? ''))
   try {
-    return realpathSync(absolute)
+    return { real: realpathSync(absolute), exists: true }
   } catch {
-    return absolute
+    return { real: absolute, exists: false }
   }
+}
+
+/** realpath when possible; a not-yet-created path falls back to a normalized absolute path. */
+function realOrResolved(value) {
+  return probePath(value).real
 }
 
 function overlaps(a, b) {
   return isInside(a, b) || isInside(b, a)
+}
+
+/** Environment variables through which OneDrive publishes its sync root. */
+const SYNC_ENV_VARS = ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial']
+
+/**
+ * Folder names that are a desktop sync client's root when found directly under the user
+ * profile (prefix match, case-insensitive): everything below them is uploaded.
+ */
+const SYNC_FOLDER_NAME = /^(?:onedrive|dropbox|google drive|icloud|nutstore|坚果云)/i
+
+/** Containment that tolerates a case difference; Windows paths are case-insensitive on disk. */
+function containsPath(root, candidate) {
+  const fold = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
+  const base = fold(root)
+  const target = fold(candidate)
+  return target === base || target.startsWith(`${base}${sep}`) || target.startsWith(`${base}/`)
+}
+
+/**
+ * Roots that a desktop sync client uploads. Sources: the OneDrive environment variables,
+ * sync-client folders directly under the home directory, and the operator's
+ * `artifactSyncDirs` list for clients this does not know about. Every value is realpath'ed
+ * so it compares directly against a realpath'ed allowlist entry.
+ *
+ * A false positive only costs an explicit `dir` plus an opt-in entry; a false negative
+ * uploads a file the user believes is local, so recognition errs toward "synced".
+ */
+export function detectSyncRoots({ env = process.env, home = homedir(), extra = [] } = {}) {
+  const roots = []
+  const push = (value) => {
+    if (typeof value !== 'string' || value.trim() === '') return
+    const real = realOrResolved(value.trim())
+    if (!roots.includes(real)) roots.push(real)
+  }
+  for (const name of SYNC_ENV_VARS) push(env?.[name])
+  if (typeof home === 'string' && home.trim() !== '') {
+    let folders = []
+    try {
+      folders = readdirSync(home, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+        .map((entry) => entry.name)
+        .filter((name) => SYNC_FOLDER_NAME.test(name))
+    } catch {
+      /* an unreadable home contributes no folders */
+    }
+    for (const name of folders) push(join(home, name))
+  }
+  for (const entry of Array.isArray(extra) ? extra : []) push(entry)
+  return roots
 }
 
 function extensionForContentType(contentType) {
@@ -136,6 +197,26 @@ export function createArtifactSink({ config, host, fsOps = defaultFs, sensitiveR
       reason: typeof root.reason === 'string' && root.reason !== '' ? root.reason : 'sensitive root',
       ancestorsOnly: root.ancestorsOnly === true,
     }))
+  const syncRoots = detectSyncRoots({ extra: config.artifactSyncDirs })
+  const syncOptIns = [...new Set((Array.isArray(config.artifactAllowedSyncDirs) ? config.artifactAllowedSyncDirs : [])
+    .filter((entry) => typeof entry === 'string' && entry.trim() !== '')
+    .map((entry) => realOrResolved(entry.trim())))]
+
+  /** The sync root that uploads `real`, or null for a purely local path. */
+  function syncRootOf(real) {
+    for (const root of syncRoots) {
+      if (containsPath(root, real)) return root
+    }
+    return null
+  }
+
+  /** The `artifactAllowedSyncDirs` entry that covers `real`, or null when none does. */
+  function syncOptInOf(real) {
+    for (const root of syncOptIns) {
+      if (containsPath(root, real)) return root
+    }
+    return null
+  }
 
   function rejectionReason(real) {
     let ancestorReason = null
@@ -169,27 +250,72 @@ export function createArtifactSink({ config, host, fsOps = defaultFs, sensitiveR
   }
 
   /**
-   * Effective allowlist after rejecting overlaps with sensitive roots. This is also what
-   * the guard exposes to the model: only validated directories are readable; a rejected
-   * configuration entry is never silently treated as allowed.
+   * Effective allowlist after rejecting overlaps with sensitive roots and cloud-synced
+   * directories without an opt-in. This is also what the guard exposes to the model: only
+   * validated directories are readable; a rejected configuration entry is never silently
+   * treated as allowed.
+   *
+   * `syncAllowed` is the explicit-only subset of `allowed`; `defaultDir` describes where a
+   * `vault_save` without `dir` lands, and why it does not when `ok` is false.
    */
   function status() {
     const raw = Array.isArray(config.artifactAllowDirs) ? config.artifactAllowDirs : []
     const allowed = []
     const rejected = []
+    const syncAllowed = []
     for (const entry of raw) {
       if (typeof entry !== 'string' || entry.trim() === '') continue
       const real = realOrResolved(entry)
       const rejection = rejectionReason(real)
+      // Sensitive roots are decided first: an opt-in can never override an overlap with
+      // the store, DSH_HOME or a spill root.
+      const syncRoot = rejection === null ? syncRootOf(real) : null
       if (rejection !== null) {
         if (!rejected.some((item) => item.path === real)) {
           rejected.push({ path: real, reason: rejection.reason, ancestorsOnly: rejection.ancestorsOnly })
         }
-      } else if (!allowed.includes(real)) {
-        allowed.push(real)
+      } else if (syncRoot !== null && syncOptInOf(real) === null) {
+        // Listing a cloud-synced folder in artifactAllowDirs is not consent to upload: the
+        // operator may not know that the folder syncs. It becomes writable only through an
+        // explicit `artifactAllowedSyncDirs` entry.
+        if (!rejected.some((item) => item.path === real)) {
+          rejected.push({ path: real, reason: `云同步目录（${syncRoot}）`, ancestorsOnly: false, sync: true })
+        }
+      } else {
+        if (!allowed.includes(real)) allowed.push(real)
+        if (syncRoot !== null && !syncAllowed.includes(real)) syncAllowed.push(real)
       }
     }
-    return { allowed, rejected }
+    return { allowed, rejected, syncAllowed, defaultDir: defaultDirStatus({ allowed, rejected, syncAllowed }) }
+  }
+
+  /**
+   * What `vault_save` uses when the caller omits `dir`. Decided once here, so that the
+   * enforcement in `resolveDestination` and the echo in `vault_transports` cannot disagree.
+   */
+  function defaultDirStatus({ allowed, rejected, syncAllowed }) {
+    const configured = typeof config.artifactDefaultDir === 'string' ? config.artifactDefaultDir.trim() : ''
+    const missing = '默认目录不存在或不可访问，请先创建该目录'
+    const verdict = (path, source, reason) => ({ path, source, ok: reason === '', reason })
+    if (configured === '') {
+      // The single-directory fallback, exactly as before, except that a cloud-synced
+      // directory is explicit-only and is therefore never the implicit choice.
+      if (allowed.length === 1 && syncAllowed.includes(allowed[0])) {
+        return verdict('', 'none', '唯一的可用目录是云同步目录，只能显式传 dir 写入，不会自动作为默认目录')
+      }
+      if (allowed.length === 1) return verdict(allowed[0], 'auto', probePath(allowed[0]).exists ? '' : missing)
+      if (allowed.length === 0) return verdict('', 'none', '没有可用的 artifactAllowDirs 目录')
+      return verdict('', 'none', '请指定 dir，或配置唯一的 artifactDefaultDir')
+    }
+    const probe = probePath(configured)
+    const real = probe.real
+    if (!probe.exists) return verdict(real, 'config', missing)
+    const syncRoot = syncRootOf(real)
+    if (syncRoot !== null) return verdict(real, 'config', `默认目录不能是云同步目录（${syncRoot}）；请显式传 dir`)
+    const hit = rejectedHit(real, { rejected })
+    if (hit !== undefined) return verdict(real, 'config', `默认目录命中被拒绝的条目：${hit.path}（${hit.reason}）`)
+    if (!allowed.some((root) => isInside(root, real))) return verdict(real, 'config', '默认目录不在 artifactAllowDirs 白名单内')
+    return verdict(real, 'config', '')
   }
 
   function rejectedHit(real, current) {
@@ -232,16 +358,19 @@ export function createArtifactSink({ config, host, fsOps = defaultFs, sensitiveR
     const current = status()
     if (current.allowed.length === 0) {
       const detail = current.rejected.length > 0
-        ? `；artifactAllowDirs 条目均因与敏感目录重叠被拒绝：${current.rejected.map((item) => `${item.path}（${item.reason}）`).join('；')}`
+        ? `；artifactAllowDirs 条目均被拒绝：${current.rejected.map((item) => `${item.path}（${item.reason}）`).join('；')}`
         : ''
       throw new Error(`未配置可用的 artifactAllowDirs，拒绝落盘${detail}`)
     }
-    const requested = (typeof dir === 'string' && dir.trim() !== '')
+    const explicit = typeof dir === 'string' && dir.trim() !== ''
+    const requested = explicit
       ? dir.trim()
       : (typeof config.artifactDefaultDir === 'string' ? config.artifactDefaultDir.trim() : '')
     if (requested === '') {
-      if (current.allowed.length === 1) return finishDestination(current.allowed[0], { providedFilename, hintFilename, contentType, overwrite })
-      throw new Error('请指定 dir，或配置唯一的 artifactDefaultDir')
+      // No configured default. The single-directory fallback is decided by
+      // defaultDirStatus, which never picks a cloud-synced directory.
+      if (!current.defaultDir.ok) throw new Error(current.defaultDir.reason)
+      return finishDestination(current.defaultDir.path, { providedFilename, hintFilename, contentType, overwrite })
     }
     let real
     try {
@@ -249,17 +378,30 @@ export function createArtifactSink({ config, host, fsOps = defaultFs, sensitiveR
     } catch {
       throw new Error('落盘目录不存在或不可访问')
     }
+    const syncRoot = syncRootOf(real)
+    if (syncRoot !== null && !explicit) {
+      // Unconditional: even an opted-in cloud directory may not be the default.
+      throw new Error(`artifactDefaultDir 指向云同步目录，已拒绝：${real}（默认目录不能是云同步目录；如需写入请显式传 dir）`)
+    }
     const hit = rejectedHit(real, current)
     if (hit !== undefined) {
-      throw new Error(`落盘目录与敏感目录重叠，已拒绝（${hit.reason}）：${hit.path}`)
+      throw new Error(hit.sync === true
+        ? `落盘目录位于云同步目录内且未被显式放行，已拒绝：${hit.path}（${hit.reason}）`
+        : `落盘目录与敏感目录重叠，已拒绝（${hit.reason}）：${hit.path}`)
     }
     if (!current.allowed.some((root) => isInside(root, real))) {
       throw new Error('落盘目录不在 artifactAllowDirs 白名单内')
     }
-    return finishDestination(real, { providedFilename, hintFilename, contentType, overwrite })
+    // Checked against the requested path itself, not only against the allowlist entry: a
+    // purely local root can contain a sync folder, and being inside that root is not
+    // consent to upload into the folder.
+    if (syncRoot !== null && syncOptInOf(real) === null) {
+      throw new Error(`落盘目录位于云同步目录内且未被显式放行，已拒绝：${real}（云同步根：${syncRoot}；如确需写入，请在 artifactAllowedSyncDirs 中逐目录放行）`)
+    }
+    return finishDestination(real, { providedFilename, hintFilename, contentType, overwrite, syncRoot })
   }
 
-  async function finishDestination(realDir, { providedFilename, hintFilename, contentType, overwrite }) {
+  async function finishDestination(realDir, { providedFilename, hintFilename, contentType, overwrite, syncRoot = null }) {
     const filename = chooseFilename({ provided: providedFilename, hint: hintFilename, contentType })
     const target = join(realDir, filename)
     if (!isInside(realDir, resolve(target))) throw new Error('目标路径越出落盘目录')
@@ -274,7 +416,7 @@ export function createArtifactSink({ config, host, fsOps = defaultFs, sensitiveR
       if (!info.isFile()) throw new Error('目标路径不是普通文件，拒绝写入')
       if (overwrite !== true) throw new Error('目标文件已存在，拒绝覆盖（需要覆盖请显式传 overwrite: true）')
     }
-    return { dir: realDir, filename, target }
+    return { dir: realDir, filename, target, syncRoot }
   }
 
   async function saveBuffer(produced, options = {}) {
@@ -324,6 +466,8 @@ export function createArtifactSink({ config, host, fsOps = defaultFs, sensitiveR
       bytes: produced.data.length,
       sha256: sha256(produced.data).slice(0, 16),
       filename: destination.filename,
+      // Present only for a cloud-synced directory, so the caller can say so.
+      ...(destination.syncRoot !== null ? { sync: destination.syncRoot } : {}),
     }
   }
 
@@ -335,7 +479,7 @@ export function createArtifactTool({ host, registry }) {
   const { config } = host
   return {
     name: 'vault_save',
-    description: 'Write bytes produced by a transport to a local file without returning the content. `source` is a typed descriptor interpreted by the transport (for example { transport: "imap", mailbox, uid, part: "attachment:0" } or { transport: "http", url, method }). The target must be inside artifactAllowDirs, must not exist unless overwrite:true, and must use a non-executable extension. Returns only {path, bytes, sha256}; validated artifact directories are readable by other tools, while config entries overlapping sensitive roots are rejected.',
+    description: 'Write bytes produced by a transport to a local file without returning the content. `source` is a typed descriptor interpreted by the transport (for example { transport: "imap", mailbox, uid, part: "attachment:0" } or { transport: "http", url, method }). The target must be inside artifactAllowDirs, must not exist unless overwrite:true, and must use a non-executable extension. Returns only {path, bytes, sha256}; validated artifact directories are readable by other tools, while config entries overlapping sensitive roots are rejected. A cloud-synced directory (OneDrive, Dropbox, ...) is never the implicit destination: it needs an explicit `dir` and an artifactAllowedSyncDirs entry. Call vault_transports first to see the default directory used when `dir` is omitted, the writable directories and the rejected ones.',
     parameters: {
       type: 'object',
       properties: {
@@ -349,7 +493,7 @@ export function createArtifactTool({ host, registry }) {
           additionalProperties: true,
           description: 'Typed source descriptor interpreted by the transport. Extra fields depend on the transport.',
         },
-        dir: { type: 'string', description: 'Target directory. Must be inside artifactAllowDirs; defaults to artifactDefaultDir.' },
+        dir: { type: 'string', description: 'Target directory. Must be inside artifactAllowDirs; defaults to artifactDefaultDir. A cloud-synced directory always needs it explicitly.' },
         filename: { type: 'string', description: 'Optional file name (one path segment, no separators).' },
         maxBytes: { type: 'number', description: 'Optional lower size cap; may not exceed the configured artifactMaxBytes.' },
         overwrite: { type: 'boolean', description: 'Replace an existing regular file. Default false.' },
@@ -465,7 +609,8 @@ export function createArtifactTool({ host, registry }) {
             sha256: saved.sha256,
             filename: saved.filename,
             ...(typeof produced.contentType === 'string' && produced.contentType !== '' ? { contentType: produced.contentType } : {}),
-            note: '文件内容不会返回给模型；产物目录经 realpath 校验后可直接用 read/glob 等读回。',
+            note: '文件内容不会返回给模型；产物目录经 realpath 校验后可直接用 read/glob 等读回。'
+              + (typeof saved.sync === 'string' ? `该目录是云同步目录（${saved.sync}），文件会被同步客户端上传到云端。` : ''),
           }
         } catch (error) {
           if (limited) host.releaseUse(item)

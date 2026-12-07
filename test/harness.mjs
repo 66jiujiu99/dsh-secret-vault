@@ -940,6 +940,21 @@ try {
       && transportInfo.transports.find((entry) => entry.id === 'gh')?.artifactSources.length === 0,
     JSON.stringify(transportInfo).slice(0, 500),
   )
+  check(
+    'vault_transports schema declares the artifact directory echo',
+    tools.vault_transports.output.schema.properties.artifacts?.required?.join(',') === 'defaultDir,allowed,syncAllowed,rejected'
+      && tools.vault_transports.output.schema.additionalProperties === false,
+  )
+  check(
+    'vault_transports echoes the configured default directory and the writable directories',
+    transportInfo.artifacts?.defaultDir?.ok === true
+      && transportInfo.artifacts.defaultDir.source === 'config'
+      && transportInfo.artifacts.defaultDir.path === artifactDir
+      && transportInfo.artifacts.allowed.length === 2
+      && transportInfo.artifacts.syncAllowed.length === 0
+      && transportInfo.artifacts.rejected.length === 4,
+    JSON.stringify(transportInfo.artifacts),
+  )
 
   check('vault_save tool registered', typeof tools.vault_save === 'object' && typeof tools.vault_save.execute === 'function')
   check(
@@ -1246,6 +1261,14 @@ try {
       && artifactPolicy.rejected.some((item) => item.path === tmpdir() && item.reason.includes('temp'))
       && artifactPolicy.rejected.some((item) => item.path.includes('dsh-spill-probe') && item.reason.includes('spill')),
     JSON.stringify(artifactPolicy),
+  )
+  check(
+    'artifact state reports the effective default directory and no cloud-synced directory in this fixture',
+    artifactPolicy.effectiveDefaultDir?.ok === true
+      && artifactPolicy.effectiveDefaultDir.source === 'config'
+      && artifactPolicy.effectiveDefaultDir.path === artifactDir
+      && Array.isArray(artifactPolicy.syncAllowed) && artifactPolicy.syncAllowed.length === 0,
+    JSON.stringify(artifactPolicy.effectiveDefaultDir),
   )
 } finally {
   imapNormal.server.close()

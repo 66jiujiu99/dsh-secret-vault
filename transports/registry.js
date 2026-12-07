@@ -63,6 +63,11 @@ export function createTransportRegistry(host, factories) {
           : [],
       }))
     },
+    /** Effective artifact directory policy, for the landing-directory echo of vault_transports. */
+    artifactPolicy() {
+      const status = host.artifact?.status
+      return typeof status === 'function' ? status() : null
+    },
     async readArtifact({ item, source, maxBytes, signal, exec }) {
       const transportId = String(source?.transport ?? '')
       const transport = transports.get(transportId)
@@ -77,11 +82,11 @@ export function createTransportRegistry(host, factories) {
   }
 }
 
-/** Model-facing introspection: which channels exist and what they can do. */
+/** Model-facing introspection: which channels exist, what they can do, and where an artifact lands. */
 export function createTransportsTool(registry) {
   return {
     name: 'vault_transports',
-    description: 'List the transport channels this vault supports, the immutable credential policy fields each one uses, and the actions / artifact sources each one exposes. Static metadata only; no credential value is read.',
+    description: 'List the transport channels this vault supports, the immutable credential policy fields each one uses, the actions / artifact sources each one exposes, and the effective artifact directories: the default directory used when dir is omitted, the writable ones (a cloud-synced directory only with an explicit dir) and the rejected ones with their reasons. No credential value is read.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     output: {
       schema: {
@@ -118,6 +123,40 @@ export function createTransportsTool(registry) {
               additionalProperties: false,
             },
           },
+          artifacts: {
+            type: 'object',
+            properties: {
+              defaultDir: {
+                type: 'object',
+                properties: {
+                  path: { type: 'string' },
+                  source: { type: 'string', enum: ['config', 'auto', 'none'] },
+                  ok: { type: 'boolean' },
+                  reason: { type: 'string' },
+                },
+                required: ['path', 'source', 'ok', 'reason'],
+                additionalProperties: false,
+              },
+              allowed: { type: 'array', items: { type: 'string' } },
+              syncAllowed: { type: 'array', items: { type: 'string' } },
+              rejected: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    path: { type: 'string' },
+                    reason: { type: 'string' },
+                    ancestorsOnly: { type: 'boolean' },
+                    sync: { type: 'boolean' },
+                  },
+                  required: ['path', 'reason', 'ancestorsOnly'],
+                  additionalProperties: false,
+                },
+              },
+            },
+            required: ['defaultDir', 'allowed', 'syncAllowed', 'rejected'],
+            additionalProperties: false,
+          },
           note: { type: 'string' },
         },
         required: ['transports'],
@@ -130,14 +169,44 @@ export function createTransportsTool(registry) {
           for (const action of transport.actions ?? []) lines.push(`  action: ${action.id}${action.summary ? ` — ${action.summary}` : ''}`)
           for (const source of transport.artifactSources ?? []) lines.push(`  artifact: ${source.id}${source.summary ? ` — ${source.summary}` : ''}`)
         }
+        const artifacts = value?.artifacts
+        if (artifacts !== null && typeof artifacts === 'object') {
+          const allowed = Array.isArray(artifacts.allowed) ? artifacts.allowed : []
+          const syncAllowed = Array.isArray(artifacts.syncAllowed) ? artifacts.syncAllowed : []
+          const fallback = artifacts.defaultDir
+          lines.push('', '落盘目录（vault_save）：')
+          lines.push(fallback?.ok === true
+            ? `  默认目录（省略 dir 时）：${fallback.path}${fallback.source === 'auto' ? '（唯一可用目录，自动选用）' : ''}`
+            : `  默认目录：未生效${fallback?.reason ? ` —— ${fallback.reason}` : ''}`)
+          if (allowed.length === 0) lines.push('  可写：无（vault_save 会拒绝落盘）')
+          for (const dir of allowed) {
+            lines.push(`  可写：${dir}${syncAllowed.includes(dir) ? '（云同步目录，仅限显式 dir）' : ''}`)
+          }
+          for (const item of Array.isArray(artifacts.rejected) ? artifacts.rejected : []) {
+            lines.push(`  已拒绝：${item.path}（${item.reason}）`)
+          }
+        }
         if (value?.note) lines.push('', value.note)
         return [{ type: 'text', text: lines.join('\n') }]
       },
     },
     async execute() {
+      const policy = typeof registry.artifactPolicy === 'function' ? registry.artifactPolicy() : null
+      const artifacts = policy === null ? null : {
+        defaultDir: policy.defaultDir,
+        allowed: policy.allowed,
+        syncAllowed: policy.syncAllowed,
+        rejected: policy.rejected.map((item) => ({
+          path: item.path,
+          reason: item.reason,
+          ancestorsOnly: item.ancestorsOnly === true,
+          ...(item.sync === true ? { sync: true } : {}),
+        })),
+      }
       return {
         transports: registry.describe(),
-        note: 'Use vault_save({ id, source, dir?, filename?, maxBytes?, overwrite? }) with source.transport set to one of the artifact-capable ids.',
+        ...(artifacts === null ? {} : { artifacts }),
+        note: 'Use vault_save({ id, source, dir?, filename?, maxBytes?, overwrite? }) with source.transport set to one of the artifact-capable ids. Omitting dir writes into the default directory shown above; a cloud-synced directory always needs an explicit dir.',
       }
     },
   }

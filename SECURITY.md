@@ -87,6 +87,8 @@
 
 0.6.1 变更：artifact 产物目录改为可读（此前 guard 把整个产物目录也当成禁读区，导致落盘后无法解压/入账）。为防止它变成读敏感数据的后门，`artifactAllowDirs` 会与凭证存储目录、DSH_HOME、spill 根目录做双向重叠校验，重叠项被拒绝并记录到 `state.policy.artifact.rejected`；guard 不再对产物目录做额外放行或拦截，仍按原有的 vault/凭据/spill 规则拒绝敏感路径。IMAP 附件名补充 RFC 2047（GB18030/GBK/Big5 等）与 RFC 2231 解码。
 
+0.6.2 变更：云同步目录不再能成为隐式落盘位置。起因是一次未传 `dir` 的 `vault_save` 把 7 个文件写进了用户 OneDrive 里的笔记目录（会同步上云）。现在 `artifacts.js` 识别云同步根——`%OneDrive%` / `%OneDriveConsumer%` / `%OneDriveCommercial%`、用户目录下的 `OneDrive*` / `Dropbox*` / `Google Drive*` / `iCloud*` / `Nutstore*` / `坚果云*`，以及 `artifactSyncDirs` 里补充的目录——并沿用「配置校验而不是读时拒绝」：`artifactAllowDirs` 里落在其中的条目只有被 `artifactAllowedSyncDirs` 覆盖时才生效且仅限显式 `dir`，否则列入 `state.policy.artifact.rejected`（原因注明云同步目录）；`artifactDefaultDir` 指向云同步目录一律拒绝，唯一可用目录是云同步目录时不再自动回退；敏感根的拒绝优先于放行。`vault_transports` 回显生效的默认目录、可写目录与被拒目录。残余：识别不到的同步盘按本地目录处理；已放行目录写入后无法撤回上传。回归测试在 `test/artifact-sync.mjs`。
+
 ## 处理原则
 
 - 凭证值不进入错误信息、审计、UI 响应；
