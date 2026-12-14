@@ -88,9 +88,9 @@ spill / dsh-subprocess-* 文件 --> 解析通知路径、回写脱敏（仅临�
 ### 管理 API
 
 - loopback + POST + JSON；只读 `state` 不需要令牌；
-- 写操作接受页面令牌（dsh web 注入）或 JSON content-type 的 loopback POST（Desktop webview 兜底）；
+- 普通写操作接受页面令牌、Desktop 认证 Peer 或 JSON + 来源头的 loopback POST 兼容路径；已有凭证的使用策略只接受页面令牌或认证 Peer，伪造来源头不能放宽 sealed 白名单；
 - 跨站 CSRF 被 JSON 预检/表单 content-type 挡住；但**不是同 UID 边界**；
-- `level/auth/hosts/methods/commands` 创建后不可变——即使管理面被伪造，也不能把 `sealed` 降级为 `controlled`；
+- ID 与 `level` 创建后不可变——即使管理面被伪造，也不能把 `sealed` 降级为 `controlled`；认证方式、hosts、methods、commands 与附加字段允许用户在设置页修正，编辑不影响 secret 的只写不读属性；
 - secret 最短 8 字符；保存后不回显。
 
 ## 5. 残留风险
@@ -100,7 +100,7 @@ spill / dsh-subprocess-* 文件 --> 解析通知路径、回写脱敏（仅临�
 3. **无写日志前改写缝的通道**：assistant 消息、compaction 摘要、`tool/call` 参数、PTC `tool/ptc-dispatch.arguments`。
 4. **`result.additionalContexts`** 无法从 post-execute 替换；发现含已知值时直接 block 整个结果。
 5. **落盘通知是启发式**：从自由文本解析路径；已限制为临时目录普通文件 + realpath + 8MiB，但格式升级或伪造通知仍可能造成 DoS/误写临时文件。
-6. **Desktop 不注入页面令牌**（`tapIndex` 不生效），写操作走 JSON 兜底；令牌在 Desktop 不构成额外边界。
+6. **Desktop 不注入页面令牌**（`tapIndex` 不生效），普通写操作可走 JSON 兜底；已有凭证的使用策略改由 Desktop IPC 的认证 Peer 保护，伪造来源头不能修改。
 7. **不阻止误删**：插件保护凭证不泄漏，不保护操作审批。需要人工把关时用 `ephemeral` 或 GitHub 侧策略。
 8. **托管 gh 引入外部二进制**：下载的是官方 release 并做 SHA-256 校验，但仍是供应链依赖；`GH_TOKEN` 会进子进程环境（L1）。不需要 gh 时不要调用 `vault_gh`。
 9. **Host 代码执行面**：`plugin_manager`、`cordis_run`、允许读本地路径的 MCP 工具都能绕过进程内 vault；此时必须使用进程外方案。
@@ -110,4 +110,4 @@ spill / dsh-subprocess-* 文件 --> 解析通知路径、回写脱敏（仅临�
 
 ## 6. 验证
 
-`node test/harness.mjs` 覆盖 60 项断言：存储非明文、列表/响应不含值、host/method 拒绝、占位符替换、三级语义、guard（含 `grep.include`/`terminal_send`/散文放行/真实读取仍拒绝）、pre-step/post-execute 脱敏、canonical value 脱敏、管理 API（令牌/JSON 兜底）、短 secret 拒绝、策略字段不可变、Basic auth 回显脱敏、spill/子进程文件回写、审计不含值、`vault_gh` 的等级/子命令/参数拒绝。
+`node test/harness.mjs` 覆盖存储非明文、列表/响应不含值、host/method 拒绝、占位符替换、三级语义、guard（含 `grep.include`/`terminal_send`/散文放行/真实读取仍拒绝）、pre-step/post-execute 脱敏、canonical value 脱敏、管理 API（令牌/JSON 兜底）、短 secret 拒绝、私密等级不可变与常规字段可编辑、IMAP 配置提示、Basic auth 回显脱敏、spill/子进程文件回写、审计不含值、`vault_gh` 的等级/子命令/参数拒绝。

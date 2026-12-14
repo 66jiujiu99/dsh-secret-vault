@@ -36,7 +36,7 @@
 - **结果脱敏**：已知值及其 JSON 转义 / base64 / hex / URL 编码 / Basic `base64(user:secret)` 变体都会被替换；常见 token 形态（`ghp_`、`sk-`、`AKIA`、私钥块、JWT…）即使不在库里也会被 pattern 脱敏。
 - **canonical `value` 也脱敏**：替换 `tools/post-execute` 的 value，让框架用脱敏后的值重算 content 与 presentation meta，堵住 PTC 程序/会话 meta 拿到裸值。
 - **落盘文件回写**：解析 spill 与 `dsh-subprocess-*` 通知，仅对 OS 临时目录下的对应普通文件做 realpath + 8MiB 上限的回写脱敏。
-- **管理接口加固**：loopback + POST + JSON；只读 `state` 不需要令牌，写操作在 Desktop 下走同源兜底；**等级/hosts/methods/commands 创建后不可变**，拿到管理面也无法把 `sealed` 降级成 `controlled`。
+- **管理接口加固**：loopback + POST + JSON；只读 `state` 不需要令牌。浏览器页面令牌或 Desktop 认证 Peer 才能修改已有凭证的使用策略；**ID 与私密等级创建后不可变**，拿到管理面也无法把 `sealed` 降级成 `controlled`。认证方式、hosts、methods、commands 与附加字段可在设置页修正，无需重填 secret。
 - **一次性凭证**：`ephemeral` 每次使用都在当前会话弹出确认卡片；子代理无法人工确认，会被自动拒绝。
 - **使用计数与审计**：`maxUses`、TTL、用后焚毁；审计只记 `{at,itemId,action,sessionId,ok}`，不含参数与值。
 - **托管 gh CLI（按需下载）**：首次调用 `vault_gh` 时从官方 `cli/cli` release 下载当前平台的 gh，**校验 SHA-256** 后缓存；不把二进制提交进仓库。token 以 `GH_TOKEN` 注入子进程，配合 `--json/--jq` 输出很短。
@@ -84,7 +84,7 @@ dsh plugin --profile desktop add /absolute/path/to/dsh-secret-vault
 
 安装后打开 **Settings → 凭证保险库**。
 
-> Desktop 版不会注入页面令牌，管理接口对写操作使用「loopback + JSON」兜底；如果刚安装/升级，刷新一次页面（Desktop 可 `Ctrl+R` 或退出重开）即可。
+> 浏览器设置页使用页面令牌；Desktop 的 IPC 请求使用宿主认证的 Peer。旧的「JSON + 来源头」兼容路径不能修改已有凭证的使用策略，避免伪造请求放宽 sealed 白名单。如果刚安装/升级，刷新一次页面（Desktop 可 `Ctrl+R` 或退出重开）即可。
 
 新增表单顶部有 **预设**，选中后会自动填好等级、认证方式、hosts、methods（controlled 还会填 commands）；你只需要再填凭证值：
 
@@ -109,12 +109,12 @@ dsh plugin --profile desktop add /absolute/path/to/dsh-secret-vault
 | `secret` | 至少 8 字符；保存后不可再查看 |
 | 认证方式 | `bearer` / `basic` / `header`（自定义头名）/ `query`（自定义参数名） |
 | hosts | 允许访问的主机名，逗号分隔；**不写协议/路径/端口**，如 `api.github.com, github.com` |
-| methods | 允许的 HTTP 方法；**创建后不可改** |
+| methods | 允许的 HTTP 方法；可在设置页编辑 |
 | commands | 仅 `controlled`：允许使用占位符的命令前缀，如 `git, gh` |
 | 附加字段（`meta`） | 非密钥键值，如 `account_id`、`zone_id`、`project`；`vault_list` 只显示字段名，不显示值 |
 | maxUses / TTL / burn | 使用次数上限 / 有效期 / 用后焚毁 |
 
-> 预设只填充创建表单；策略字段（level/auth/hosts/methods/commands）保存后**不可修改**，需要变更时删除重建。
+> 预设只填充创建表单。ID 与私密等级保存后不可修改；认证方式、hosts、methods、commands、附加字段等常规信息可直接编辑。编辑时留空 secret 会保留原值，修改 hosts 后新白名单立即用于后续请求。已有凭证的使用策略只接受页面令牌或 Desktop 认证 Peer 的修改。
 
 ### 附加字段与占位符
 
@@ -137,7 +137,7 @@ $env:CLOUDFLARE_API_TOKEN = '[[vault:cloudflare-deploy]]'
 wrangler pages deploy dist
 ```
 
-> 附加字段的值不会出现在 `vault_list`/模型上下文里；设置页仍可查看和编辑（本地管理页）。不要放 token/密码。Cloudflare 预设会自动加一行空 `account_id`，填上你的 Account ID 即可。
+> 附加字段的值不会出现在 `vault_list`、保存响应或模型上下文里；编辑页只显示已保存的字段名，不回显值。已有字段留空表示保留原值，填写新值表示覆盖，删除整行才会移除；因此只修改 hosts 不会误删 `imap_host`、`imap_port` 等配置。不要放 token/密码。Cloudflare 预设会自动加一行空 `account_id`，填上你的 Account ID 即可。
 
 ---
 
@@ -224,6 +224,8 @@ vault_imap({
 | password | secret 本身；secret 为 `user,pass` 时取后半段 |
 
 > `vault_imap` 只使用 `hosts` 作为目标白名单；`methods` 仅对 `vault_http` 生效。
+>
+> **两个常见配置问题**：`*.qq.com` 只用于白名单匹配，不能当作 IMAP 连接地址；请再加入 `imap.qq.com`，或把 `imap_host` 设为该通配符覆盖的具体主机。IMAP 登录名只读取 `username` / `email`（或 `user,pass` 的用户名部分），Cloudflare 风格的 `account` / `account_id` 不会被当成登录名；填错时会明确提示改用 `username`。
 
 规则与限制：
 

@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
 
 		/**
 		 * Create-time presets. They only prefill the form; the user still supplies
-		 * the secret, and policy fields stay immutable after the first save.
+		 * the secret, and the privacy level stays immutable after the first save.
 		 */
 		const PRESETS = [
 			{
@@ -418,7 +418,7 @@ window.__ModuleLoader__.load({
 			'level.sealed': '密封 · L2',
 			'level.ephemeral': '一次性 · L3',
 			'level.controlled.help': 'L1 受控：命令里用占位符 [[vault:<id>]]，预执行时替换成真值；值会进入一次子进程，适合低风险 PAT。',
-			'level.sealed.help': 'L2 密封：值不进入子进程，只由 Host 在进程内发起 HTTP；必须填写域名与 HTTP 方法。',
+			'level.sealed.help': 'L2 密封：值不进入子进程，只由 Host 在进程内发起 HTTP / IMAP；必须填写域名与 HTTP 方法。',
 			'level.ephemeral.help': 'L3 一次性：同密封，但每次使用都要在当前会话中由你确认；子代理不能使用。',
 			'status.expired': '已过期',
 			'item.maskedHint': '仅显示掩码，明文保存后不可查看',
@@ -464,9 +464,9 @@ window.__ModuleLoader__.load({
 			'form.createTitle': '新增凭证',
 			'form.editTitle': '编辑凭证',
 			'form.editHint': '凭证值不会回显；留空表示继续使用现有值，填写新值即轮换。',
-			'form.policyLocked': '等级、认证方式、hosts、methods、commands 创建后不可修改；如需变更请删除后重建。',
+			'form.policyLocked': 'ID 与私密等级创建后不可修改；其他常规信息可编辑，更改会影响后续使用。',
 			'form.preset': '预设',
-			'form.presetHint': '选择 GitHub / Cloudflare 等预设会自动填好等级、认证方式、hosts、methods；保存后策略字段不可再改。',
+			'form.presetHint': '选择 GitHub / Cloudflare 等预设会自动填好等级、认证方式、hosts、methods；保存后私密等级不可再改。',
 			'kind.token': 'token',
 			'kind.api-key': 'api-key',
 			'kind.password': 'password',
@@ -501,13 +501,13 @@ window.__ModuleLoader__.load({
 			'form.authHint.query': '把凭证值作为指定名称的查询参数附加到 URL。',
 			'form.hosts': '允许的域名',
 			'form.hostsPlaceholder': 'api.github.com, *.example.com（逗号分隔）',
-			'form.hostsHint': '密封 / 一次性等级必填；仅允许访问这些域名。',
+			'form.hostsHint': '密封 / 一次性等级必填；仅允许访问这些域名。IMAP 还需要具体主机（如 imap.qq.com），或设置 imap_host 字段；不能只填 *.qq.com。',
 			'form.methods': '允许的 HTTP 方法',
 			'form.commands': '允许的命令前缀',
 			'form.commandsPlaceholder': 'git, gh, npm（逗号分隔）',
 			'form.commandsHint': '仅受控等级用占位符时校验；留空表示不限制（不推荐）。',
 			'form.fields': '附加字段（非密钥）',
-			'form.fieldsHint': '例如 Cloudflare 的 account_id；字段名会出现在 vault_list，值不会显示，可在命令/URL 中用 [[vault:<id>:<字段名>]] 引用。不要放密钥。',
+			'form.fieldsHint': '例如 Cloudflare 的 account_id；IMAP 登录名请用 username 或 email，account_id 不会用作登录名。已有字段的值不回显，留空保留、填写覆盖、删除行移除。字段名会出现在 vault_list，可在命令/URL 中用 [[vault:<id>:<字段名>]] 引用。不要放密钥。',
 			'form.fieldKey': '字段名（如 account_id）',
 			'form.fieldValue': '值',
 			'form.addField': '+ 添加字段',
@@ -553,7 +553,7 @@ window.__ModuleLoader__.load({
 			'level.sealed': 'Sealed · L2',
 			'level.ephemeral': 'Ephemeral · L3',
 			'level.controlled.help': 'L1 controlled: put the placeholder [[vault:<id>]] in a command and it is replaced just before execution; the value enters one child process, so use it for low-risk PATs.',
-			'level.sealed.help': 'L2 sealed: the value never enters a child process; only the Host sends HTTP in-process. Allowed hosts and methods are required.',
+			'level.sealed.help': 'L2 sealed: the value never enters a child process; only the Host sends HTTP / IMAP in-process. Allowed hosts and methods are required.',
 			'level.ephemeral.help': 'L3 ephemeral: like sealed, but every use needs your confirmation in the current session; subagents cannot use it.',
 			'status.expired': 'Expired',
 			'item.maskedHint': 'mask only; plaintext cannot be viewed after saving',
@@ -599,9 +599,9 @@ window.__ModuleLoader__.load({
 			'form.createTitle': 'New credential',
 			'form.editTitle': 'Edit credential',
 			'form.editHint': 'The value is never echoed; leave it empty to keep the current value, or enter a new value to rotate.',
-			'form.policyLocked': 'Level, authentication, hosts, methods and commands are immutable after creation; delete and recreate to change them.',
+			'form.policyLocked': 'ID and privacy level are immutable after creation. Other settings can be edited; changes affect future uses.',
 			'form.preset': 'Preset',
-			'form.presetHint': 'Presets fill level, auth, hosts and methods for GitHub / Cloudflare / generic cloud; policy fields stay immutable after saving.',
+			'form.presetHint': 'Presets fill level, auth, hosts and methods for GitHub / Cloudflare / generic cloud; the privacy level stays immutable after saving.',
 			'kind.token': 'token',
 			'kind.api-key': 'api-key',
 			'kind.password': 'password',
@@ -636,13 +636,13 @@ window.__ModuleLoader__.load({
 			'form.authHint.query': 'Appends the value to the URL as a query parameter with the given name.',
 			'form.hosts': 'Allowed hosts',
 			'form.hostsPlaceholder': 'api.github.com, *.example.com (comma separated)',
-			'form.hostsHint': 'Required for sealed / ephemeral; only these hosts are allowed.',
+			'form.hostsHint': 'Required for sealed / ephemeral; only these hosts are allowed. IMAP also needs a concrete host (for example imap.qq.com) or an imap_host field; *.qq.com alone is not enough.',
 			'form.methods': 'Allowed HTTP methods',
 			'form.commands': 'Allowed command prefixes',
 			'form.commandsPlaceholder': 'git, gh, npm (comma separated)',
 			'form.commandsHint': 'Checked only for controlled placeholders; empty means no restriction (not recommended).',
 			'form.fields': 'Additional fields (non-secret)',
-			'form.fieldsHint': 'For example Cloudflare account_id. Field names appear in vault_list; values stay hidden and can be referenced as [[vault:<id>:<field>]] in commands, URLs, headers or bodies. Never put secrets here.',
+			'form.fieldsHint': 'For example Cloudflare account_id. For IMAP, use username or email for the login name; account_id is not used as the login name. Existing field values are not echoed: leave blank to keep, enter a value to replace, or remove the row to delete. Field names appear in vault_list and can be referenced as [[vault:<id>:<field>]] in commands, URLs, headers or bodies. Never put secrets here.',
 			'form.fieldKey': 'Field name (e.g. account_id)',
 			'form.fieldValue': 'Value',
 			'form.addField': '+ Add field',
@@ -808,6 +808,7 @@ window.__ModuleLoader__.load({
 				methods: ['GET'],
 				commands: '',
 				metaRows: [],
+				metaOriginalKeys: [],
 				maxUses: '0',
 				ttlMinutes: '0',
 				burnAfterUse: false,
@@ -816,6 +817,8 @@ window.__ModuleLoader__.load({
 
 		function formFromItem(item) {
 			const auth = item.auth && typeof item.auth === 'object' ? item.auth : {};
+			const savedMeta = item.meta && typeof item.meta === 'object' ? item.meta : {};
+			const fieldNames = Array.from(new Set(Object.keys(savedMeta).concat(Array.isArray(item.fields) ? item.fields.map(String) : [])));
 			const methods = Array.isArray(item.methods) && item.methods.length > 0
 				? item.methods.map((method) => String(method).toUpperCase())
 				: ['GET'];
@@ -832,7 +835,8 @@ window.__ModuleLoader__.load({
 				hosts: Array.isArray(item.hosts) ? item.hosts.map(String).join(', ') : '',
 				methods,
 				commands: Array.isArray(item.commands) ? item.commands.map(String).join(', ') : '',
-				metaRows: Object.entries(item.meta && typeof item.meta === 'object' ? item.meta : {}).map(([key, value]) => ({ key, value: String(value) })),
+				metaRows: fieldNames.map((key) => ({ key, value: Object.hasOwn(savedMeta, key) ? String(savedMeta[key]) : '' })),
+				metaOriginalKeys: fieldNames,
 				maxUses: typeof item.maxUses === 'number' && Number.isFinite(item.maxUses) ? String(item.maxUses) : '0',
 				ttlMinutes: typeof item.ttlMinutes === 'number' && Number.isFinite(item.ttlMinutes) ? String(item.ttlMinutes) : '0',
 				burnAfterUse: item.burnAfterUse === true,
@@ -892,11 +896,19 @@ window.__ModuleLoader__.load({
 				hosts: parseList(form.hosts),
 				methods: chosen.length > 0 ? chosen : form.methods.slice(),
 				commands: controlled ? parseList(form.commands) : [],
-				meta,
 				maxUses: toCount(form.maxUses) === null ? 0 : toCount(form.maxUses),
 				ttlMinutes: toCount(form.ttlMinutes) === null ? 0 : toCount(form.ttlMinutes),
 				burnAfterUse: ephemeral ? form.burnAfterUse === true : false,
 			};
+			if (editing) {
+				// The state API intentionally hides existing meta values. Send a patch so
+				// untouched hidden values survive edits to hosts and other ordinary fields.
+				params.metaPatch = meta;
+				const currentKeys = new Set((form.metaRows || []).map((row) => String(row && row.key ? row.key : '').trim().toLowerCase()).filter(Boolean));
+				params.metaRemove = (form.metaOriginalKeys || []).filter((key) => !currentKeys.has(key));
+			} else {
+				params.meta = meta;
+			}
 			if (form.secret !== '') params.secret = form.secret;
 			return params;
 		}
@@ -1189,7 +1201,6 @@ window.__ModuleLoader__.load({
 							id: 'sv-field-authType',
 							className: 'sv-select',
 							value: form.authType,
-							disabled: editing,
 							onChange: (event) => patch({ authType: normalizeAuthType(event.target.value) }),
 							'aria-describedby': 'sv-hint-auth',
 						}, AUTH_TYPES.map((type) => h('option', { key: type, value: type }, t('auth.' + type)))),
@@ -1197,7 +1208,6 @@ window.__ModuleLoader__.load({
 							? h('div', { className: 'sv-subgrid' },
 								field('authName', t('form.auth.name'), textInput('authName', form.authName, (value) => patch({ authName: value }), {
 									autoComplete: 'off',
-									disabled: editing,
 									placeholder: t('form.auth.namePlaceholder'),
 								}), null, false),
 							)
@@ -1206,7 +1216,6 @@ window.__ModuleLoader__.load({
 							? h('div', { className: 'sv-subgrid' },
 								field('authUsername', t('form.auth.username'), textInput('authUsername', form.authUsername, (value) => patch({ authUsername: value }), {
 									autoComplete: 'off',
-									disabled: editing,
 								}), null, false),
 							)
 							: null,
@@ -1214,7 +1223,6 @@ window.__ModuleLoader__.load({
 					),
 					field('hosts', t('form.hosts'), textInput('hosts', form.hosts, (value) => patch({ hosts: value }), {
 						autoComplete: 'off',
-						disabled: editing,
 						placeholder: t('form.hostsPlaceholder'),
 					}, 'sv-hint-hosts'), t('form.hostsHint'), true),
 					h('div', { className: 'sv-field sv-field--wide', key: 'methods' },
@@ -1224,7 +1232,6 @@ window.__ModuleLoader__.load({
 								h('input', {
 									type: 'checkbox',
 									checked: form.methods.indexOf(method) !== -1,
-									disabled: editing,
 									onChange: () => toggleMethod(method),
 								}),
 								h('span', null, method),
@@ -1234,7 +1241,6 @@ window.__ModuleLoader__.load({
 					levelMeta.id === 'controlled'
 						? field('commands', t('form.commands'), textInput('commands', form.commands, (value) => patch({ commands: value }), {
 							autoComplete: 'off',
-							disabled: editing,
 							placeholder: t('form.commandsPlaceholder'),
 						}, 'sv-hint-commands'), t('form.commandsHint'), true)
 						: null,
@@ -1245,12 +1251,14 @@ window.__ModuleLoader__.load({
 								className: 'sv-input',
 								value: row.key,
 								placeholder: t('form.fieldKey'),
+								'aria-label': t('form.fieldKey') + ' ' + (index + 1),
 								onChange: (event) => updateMetaRow(index, 'key', event.target.value),
 							}),
 							h('input', {
 								className: 'sv-input',
 								value: row.value,
 								placeholder: t('form.fieldValue'),
+								'aria-label': t('form.fieldValue') + ' ' + (index + 1),
 								onChange: (event) => updateMetaRow(index, 'value', event.target.value),
 							}),
 							h('button', {

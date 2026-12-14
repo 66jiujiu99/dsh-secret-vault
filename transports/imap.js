@@ -13,8 +13,8 @@ function isLoopbackHostname(host) {
 
 /**
  * The model never supplies host/port. The target must come from the credential's
- * immutable `hosts` list (or a non-secret `imap_host` meta field that is itself in
- * that list), so a sealed credential can only ever reach the hosts it was created for.
+ * user-managed `hosts` list (or a non-secret `imap_host` meta field that is itself
+ * in that list), so a sealed credential only reaches hosts allowed by its current settings.
  */
 export function resolveImapTarget(host, item) {
   const { config } = host
@@ -24,12 +24,19 @@ export function resolveImapTarget(host, item) {
   const meta = item.meta && typeof item.meta === 'object' ? item.meta : {}
   let target = typeof meta.imap_host === 'string' ? meta.imap_host.trim().toLowerCase() : ''
   if (target !== '') {
-    if (target.startsWith('*.') || !host.hostAllowed(target, hosts)) {
+    if (target.startsWith('*.')) {
+      throw new Error(`凭证 ${item.id} 的附加字段 imap_host 不能是通配符 ${target}；IMAP 需要一条具体主机，例如 imap.qq.com`)
+    }
+    if (!host.hostAllowed(target, hosts)) {
       throw new Error(`凭证 ${item.id} 的附加字段 imap_host（${target}）不在 hosts 白名单里；请先在设置页把它加入 hosts`)
     }
   } else {
     const concrete = hosts.filter((entry) => !entry.startsWith('*.'))
     if (concrete.length === 0) {
+      const wildcards = hosts.filter((entry) => entry.startsWith('*.'))
+      if (wildcards.length > 0) {
+        throw new Error(`凭证 ${item.id} 的 hosts 里只有通配符 ${wildcards.join('、')}，IMAP 需要一条具体主机，例如 imap.qq.com；请在设置页把具体主机加入 hosts，或把 imap_host 附加字段设为通配符覆盖的具体主机`)
+      }
       throw new Error(`凭证 ${item.id} 没有可用的 IMAP 主机；请在 hosts 里填写 imap 服务器域名，或在附加字段设置 imap_host`)
     }
     target = concrete.find((entry) => /(^|\.)imap[.-]/.test(entry))
@@ -61,6 +68,10 @@ export function resolveImapCredentials(item) {
     password = password.slice(comma + 1)
   }
   if (username === '') {
+    const hasAccountAlias = Object.hasOwn(item.meta ?? {}, 'account') || Object.hasOwn(item.meta ?? {}, 'account_id')
+    if (hasAccountAlias) {
+      throw new Error('IMAP 登录名请用 username 字段（也可使用 email，或把 secret 存成 user,pass 形式）；account / account_id 不会用作登录名')
+    }
     throw new Error('无法确定 IMAP 用户名；请在附加字段填写 username 或 email，或把 secret 存成 user,pass 形式')
   }
   if (password.trim() === '') {

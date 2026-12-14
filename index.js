@@ -900,6 +900,13 @@ export function apply(ctx, rawConfig) {
     }
   }
 
+  function itemSummary(item) {
+    const summary = itemMeta(item)
+    delete summary.meta
+    summary.fields = Object.keys(item.meta || {})
+    return summary
+  }
+
   // ------------------------------------------------------------ placeholder
 
   function findSecretInText(text) {
@@ -1037,10 +1044,7 @@ export function apply(ctx, rawConfig) {
         await ensureLoaded()
         return {
           items: Object.values(data.items).map((item) => {
-            const summary = itemMeta(item)
-            delete summary.meta
-            summary.fields = Object.keys(item.meta || {})
-            return toLossless(summary)
+            return toLossless(itemSummary(item))
           }),
           note: 'Values are never returned, including non-secret field values. Use field names with [[vault:<id>:<field>]] placeholders; controlled credentials may also be used as [[vault:<id>]] in bash/pwsh.',
         }
@@ -1088,7 +1092,7 @@ export function apply(ctx, rawConfig) {
    * The narrow surface every transport receives. It deliberately does NOT expose the
    * raw vault object: a transport can look up one item, redact text, account a use,
    * ask for ephemeral approval, persist, and write a produced artifact. Storage, policy
-   * immutability, audit shape and the guard stay in this file.
+   * level immutability, audit shape and the guard stay in this file.
    */
   const vaultHost = {
     config,
@@ -1344,10 +1348,7 @@ export function apply(ctx, rawConfig) {
       // 而 `vault_list` 在 1207 行有 `delete summary.meta` 才是正确形态。
       // 管理 API 也必须是同一口径，否则"字段值不显示"的承诺被自己破坏。
       items: Object.values(data?.items ?? {}).map((item) => {
-        const summary = itemMeta(item)
-        delete summary.meta
-        summary.fields = Object.keys(item.meta || {})
-        return summary
+        return itemSummary(item)
       }),
       audit: audit.slice(0, 50),
       policy: {
@@ -1374,42 +1375,42 @@ export function apply(ctx, rawConfig) {
   function prepareItemInput(params, existing) {
     const id = cleanString(String(params?.id ?? ''), 64).toLowerCase()
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(id)) throw new Error('id 只能是小写字母/数字/._-，且以字母或数字开头（最长 64）')
-    const label = cleanString(String(params?.label ?? ''), 120) || id
+    const label = cleanString(String(params?.label ?? existing?.label ?? ''), 120) || id
     if (label === '') throw new Error('label 不能为空')
-    if (existing !== undefined) {
-      // Policy fields are immutable after creation: a page-token holder must not be
-      // able to downgrade sealed/ephemeral to controlled or widen the host allowlist.
-      return {
-        id,
-        level: existing.level,
-        label,
-        auth: { ...existing.auth },
-        hosts: [...existing.hosts],
-        methods: [...existing.methods],
-        commands: [...existing.commands],
-        kind: cleanString(String(params?.kind ?? ''), 32) || existing.kind,
-      }
-    }
-    if (!LEVELS.includes(params?.level)) throw new Error('新增凭证必须指定合法等级：controlled / sealed / ephemeral')
-    const level = params.level
-    const authInput = params?.auth && typeof params.auth === 'object' ? params.auth : {}
+    // The privacy level is the privilege boundary and never changes after creation.
+    // Other settings remain user-editable so a typo does not require recreating a secret.
+    const level = existing?.level ?? params?.level
+    if (!LEVELS.includes(level)) throw new Error('新增凭证必须指定合法等级：controlled / sealed / ephemeral')
+    const rawAuth = params?.auth === undefined ? existing?.auth : params.auth
+    const authInput = rawAuth && typeof rawAuth === 'object' ? rawAuth : { type: 'bearer' }
+    if (!AUTH_TYPES.includes(authInput.type)) throw new Error('认证方式必须是 bearer / basic / header / query')
     const auth = {
-      type: AUTH_TYPES.includes(authInput.type) ? authInput.type : 'bearer',
+      type: authInput.type,
       name: cleanString(String(authInput.name ?? ''), 64),
       username: cleanString(String(authInput.username ?? ''), 120),
     }
-    const hosts = Array.isArray(params?.hosts)
-      ? params.hosts.filter((entry) => typeof entry === 'string').map((entry) => entry.trim().toLowerCase()).filter(Boolean)
+    if ((auth.type === 'header' || auth.type === 'query') && auth.name === '') {
+      throw new Error('Header / Query 认证方式必须填写注入名称')
+    }
+    if (auth.type === 'basic' && auth.username === '') throw new Error('Basic 认证方式必须填写用户名')
+    const rawHosts = params?.hosts === undefined ? existing?.hosts : params.hosts
+    if (rawHosts !== undefined && !Array.isArray(rawHosts)) throw new Error('hosts 必须是字符串数组')
+    const hosts = Array.isArray(rawHosts)
+      ? rawHosts.filter((entry) => typeof entry === 'string').map((entry) => entry.trim().toLowerCase()).filter(Boolean)
       : []
     for (const host of hosts) {
       if (!/^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(host)) throw new Error(`host 不合法：${host}`)
       if (host.startsWith('*.') && !host.slice(2).includes('.')) throw new Error(`host 通配符必须带完整域名：${host}`)
     }
-    const methods = normalizeMethods(params?.methods)
-    const commands = Array.isArray(params?.commands)
-      ? params.commands.filter((entry) => typeof entry === 'string').map((entry) => entry.trim()).filter(Boolean).slice(0, 32)
+    const rawMethods = params?.methods === undefined ? existing?.methods : params.methods
+    if (rawMethods !== undefined && !Array.isArray(rawMethods)) throw new Error('methods 必须是字符串数组')
+    const methods = normalizeMethods(rawMethods)
+    const rawCommands = params?.commands === undefined ? existing?.commands : params.commands
+    if (rawCommands !== undefined && !Array.isArray(rawCommands)) throw new Error('commands 必须是字符串数组')
+    const commands = Array.isArray(rawCommands)
+      ? rawCommands.filter((entry) => typeof entry === 'string').map((entry) => entry.trim()).filter(Boolean).slice(0, 32)
       : []
-    const kind = cleanString(String(params?.kind ?? ''), 32) || 'token'
+    const kind = cleanString(String(params?.kind ?? existing?.kind ?? ''), 32) || 'token'
     return {
       id, level, label, auth, hosts, methods, commands, kind,
       maxUses: toInt(params?.maxUses, 0, 0, 100000),
@@ -1423,16 +1424,26 @@ export function apply(ctx, rawConfig) {
     const input = prepareItemInput(params, candidate)
     const secret = typeof params?.secret === 'string' ? params.secret : ''
     const meta = params?.meta === undefined ? undefined : normalizeMeta(params.meta)
+    const metaPatch = params?.metaPatch === undefined ? undefined : normalizeMeta(params.metaPatch)
+    if (meta !== undefined && (metaPatch !== undefined || params?.metaRemove !== undefined)) {
+      throw new Error('meta 与 metaPatch / metaRemove 不能同时提供')
+    }
+    if (params?.metaRemove !== undefined && !Array.isArray(params.metaRemove)) throw new Error('metaRemove 必须是字段名数组')
+    const metaRemove = Array.isArray(params?.metaRemove)
+      ? params.metaRemove.map((key) => cleanString(String(key ?? ''), 64).toLowerCase()).filter((key) => /^[a-z0-9][a-z0-9._-]{0,63}$/.test(key))
+      : []
     const existing = candidate
     const now = new Date().toISOString()
+    if (input.level !== 'controlled' && input.hosts.length === 0) {
+      throw new Error('密封/一次性凭证必须至少配置一个允许访问的 host')
+    }
     if (existing === undefined) {
       if (secret === '') throw new Error('新增凭证必须提供 secret')
       if (secret.length < config.minSecretLength) throw new Error(`secret 至少 ${config.minSecretLength} 个字符（太短无法可靠脱敏）`)
-      if (input.level !== 'controlled' && input.hosts.length === 0) throw new Error('密封/一次性凭证必须至少配置一个允许访问的 host')
       data.items[input.id] = normalizeItem({
         ...input,
         secret,
-        meta: meta || {},
+        meta: meta || metaPatch || {},
         maxUses: toInt(params?.maxUses, 0, 0, 100000),
         ttlMinutes: toInt(params?.ttlMinutes, 0, 0, 525600),
         burnAfterUse: params?.burnAfterUse === true,
@@ -1450,11 +1461,15 @@ export function apply(ctx, rawConfig) {
       if (ttlMinutes !== existing.ttlMinutes) {
         expiresAt = ttlMinutes > 0 ? new Date(Date.now() + ttlMinutes * 60000).toISOString() : undefined
       }
+      let nextMeta = meta === undefined ? existing.meta : meta
+      if (metaPatch !== undefined || params?.metaRemove !== undefined) {
+        nextMeta = { ...existing.meta, ...(metaPatch || {}) }
+        for (const key of metaRemove) delete nextMeta[key]
+      }
       data.items[input.id] = normalizeItem({
         ...existing,
-        label: input.label,
-        kind: input.kind,
-        meta: meta === undefined ? existing.meta : meta,
+        ...input,
+        meta: nextMeta,
         secret: nextSecret,
         maxUses,
         ttlMinutes,
@@ -1464,7 +1479,7 @@ export function apply(ctx, rawConfig) {
       }, input.id)
     }
     rebuildSecrets()
-    return itemMeta(data.items[input.id])
+    return itemSummary(data.items[input.id])
   }
 
   ctx.inject(['webServer'], (scope) => {
@@ -1476,7 +1491,7 @@ export function apply(ctx, rawConfig) {
     scope.effect(() => scope.webServer.register({
       kind: 'exact',
       path: route,
-      handler: async (req, res) => {
+      handler: async (req, res, peer) => {
         const respond = (status, body) => {
           try {
             res.statusCode = status
@@ -1502,6 +1517,10 @@ export function apply(ctx, rawConfig) {
           const params = request.params && typeof request.params === 'object' ? request.params : {}
           const presented = req.headers?.['x-secret-vault-token']
           const hasToken = typeof presented === 'string' && presented === uiToken
+          // Browser pages prove their management capability with uiToken. Desktop's
+          // IPC bridge instead supplies a Peer authenticated by the private parent
+          // credential. The legacy JSON/source-header fallback proves neither.
+          const trustedManagement = hasToken || (peer !== null && typeof peer === 'object')
           const jsonContent = String(req.headers?.['content-type'] ?? '').toLowerCase().startsWith('application/json')
           // 客户端自报来源：设置页会带 `x-secret-vault-request: 1`。
           // 这个头本身也能被伪造，所以它只用于「区分是否走了设置页代码路径」，
@@ -1540,6 +1559,17 @@ export function apply(ctx, rawConfig) {
           let value
           if (method === 'state') value = vaultState()
           else if (method === 'save') {
+            const id = cleanString(String(params?.id ?? ''), 64).toLowerCase()
+            const existing = data.items[id]
+            const policyKeys = ['auth', 'hosts', 'methods', 'commands', 'maxUses', 'ttlMinutes', 'burnAfterUse']
+            const changesUsePolicy = existing !== undefined && policyKeys.some((key) => params?.[key] !== undefined)
+            if (changesUsePolicy && !trustedManagement) {
+              respond(403, {
+                ok: false,
+                error: 'unauthorized: 修改现有凭证的使用策略需要已认证的设置页（页面令牌或 Desktop Peer）；请刷新页面后重试',
+              })
+              return
+            }
             value = { item: applySave(params) }
             await persist()
           } else if (method === 'delete') {

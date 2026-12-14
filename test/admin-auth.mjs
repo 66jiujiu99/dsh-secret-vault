@@ -7,7 +7,7 @@
  * 这里模拟**模型能做到的最强请求形态**：
  *   - 带 `content-type: application/json`（原漏洞的绕过点）
  *   - 不带 uiToken（模型拿不到）
- *   - 不带 `x-secret-vault-request`（设置页才会带，模型不知道该带）
+ *   - 不带 / 伪造 `x-secret-vault-request`（普通创建兼容与已有策略编辑必须区分）
  *
  * 同时验证：
  *   - 设置页形态的请求（JSON + 来源头）**仍然可用**（不破坏桌面版）
@@ -117,7 +117,7 @@ function callAdmin(options = {}) {
         resolve({ status: res.statusCode, body })
       },
     }
-    Promise.resolve(route.handler(req, res)).catch((error) => {
+    Promise.resolve(route.handler(req, res, options.peer)).catch((error) => {
       resolve({ status: -1, body: { error: String(error?.message ?? error) } })
     })
   })
@@ -166,6 +166,38 @@ check(
   '设置页形态的 save 仍可用（不破坏桌面版）',
   uiSave.status === 200 && uiSave.body.ok === true,
   `status=${uiSave.status} ${JSON.stringify(uiSave.body).slice(0, 120)}`,
+)
+
+// 伪造固定来源头可以走普通创建兼容路径，但绝不能修改已有凭证的使用策略。
+const forgedPolicyEdit = await callAdmin({
+  method: 'save',
+  headers: { 'x-secret-vault-request': '1' },
+  params: {
+    id: 'probe-item', label: 'forged policy edit', level: 'controlled',
+    hosts: ['attacker.example'], methods: ['DELETE'], auth: { type: 'bearer' },
+  },
+})
+check(
+  '伪造来源头不能放宽已有 sealed 凭证的 hosts',
+  forgedPolicyEdit.status === 403 && forgedPolicyEdit.body.ok === false,
+  `status=${forgedPolicyEdit.status} ${JSON.stringify(forgedPolicyEdit.body).slice(0, 160)}`,
+)
+const peerPolicyEdit = await callAdmin({
+  method: 'save',
+  headers: { 'x-secret-vault-request': '1' },
+  peer: { principal: 'desktop-test' },
+  params: {
+    id: 'probe-item', label: 'trusted Desktop edit',
+    hosts: ['imap.example.com'], methods: ['GET'], auth: { type: 'bearer' },
+  },
+})
+check(
+  '认证 Desktop Peer 可以修改已有凭证的 hosts，且等级不降级',
+  peerPolicyEdit.status === 200
+    && peerPolicyEdit.body.ok === true
+    && peerPolicyEdit.body.value.item.level === 'sealed'
+    && peerPolicyEdit.body.value.item.hosts.join(',') === 'imap.example.com',
+  `status=${peerPolicyEdit.status} ${JSON.stringify(peerPolicyEdit.body).slice(0, 160)}`,
 )
 
 // ── 5) 带真实 uiToken 的写操作可用 ────────────────────────────────────

@@ -37,11 +37,11 @@
 |---|---|---|---|
 | **错误结果完全不脱敏** | 任何抛异常的工具把参数原样回灌会话（`read` 一个带 token 的不存在路径即泄露） | 去掉 `!result.isError`，错误路径同样走 redact / scrub | `harness.mjs` 2 条 |
 | **`state` 下发 meta 字段值** | 管理 API 把 `account_id` 之类的**值**下发，与「values stay hidden」矛盾 | 与 `vault_list` 同口径：`delete meta`，只给 `fields` | `harness.mjs` 2 条 |
-| **管理 API 认证形同虚设** | 从模型 bash 里 `curl` 带 JSON content-type 即可 save/delete | 写操作要求 uiToken **或**（JSON + 来源头）；见下方残余 | `admin-auth.mjs` 8 条 |
+| **管理 API 认证形同虚设** | 从模型 bash 里 `curl` 带 JSON content-type 即可 save/delete | 普通写操作要求 uiToken、认证 Desktop Peer **或**（JSON + 来源头）兼容路径；已有凭证的使用策略只接受前两者 | `admin-auth.mjs` |
 
 ### 仍然存在的残余（如实记录）
 
-- **写操作的 `x-secret-vault-request` 兜底可被伪造**。它存在的唯一理由是兼容「拿不到 `tapIndex` 注入的 meta 的桌面 webview」。本机任意进程只要同时带 JSON content-type 与这个头，仍可写凭证。**真正的隔离要靠进程外凭证**（见上）。
+- **普通写操作的 `x-secret-vault-request` 兜底可被伪造**。本机进程同时带 JSON content-type 与这个头，仍可创建/删除凭证或轮换值；但它不能修改已有凭证的 hosts/auth/methods/commands/使用限制，这些操作必须带页面令牌或由 Desktop IPC 提供认证 Peer。**真正的隔离要靠进程外凭证**（见上）。
 - **`sealed` 的 host 白名单不防 DNS rebinding**：只比较主机名，不校验解析后的 IP。若你给凭证配了攻击者可控的域名，白名单可被绕过。
 - **分片输出可绕过脱敏**：已知值按完整字符串匹配，把一个 token 从中间换行切开输出就匹配不上（`variantsOf` 只预生成 base64/hex/URI 等常见编码）。
 - **非 Windows 下 AES 密钥与密文同目录**：拿到目录即等于明文；`mode: 0o600` 无 `chmod` 兜底，依赖创建时的 `umask`。
@@ -88,6 +88,8 @@
 0.6.1 变更：artifact 产物目录改为可读（此前 guard 把整个产物目录也当成禁读区，导致落盘后无法解压/入账）。为防止它变成读敏感数据的后门，`artifactAllowDirs` 会与凭证存储目录、DSH_HOME、spill 根目录做双向重叠校验，重叠项被拒绝并记录到 `state.policy.artifact.rejected`；guard 不再对产物目录做额外放行或拦截，仍按原有的 vault/凭据/spill 规则拒绝敏感路径。IMAP 附件名补充 RFC 2047（GB18030/GBK/Big5 等）与 RFC 2231 解码。
 
 0.6.2 变更：云同步目录不再能成为隐式落盘位置。起因是一次未传 `dir` 的 `vault_save` 把 7 个文件写进了用户 OneDrive 里的笔记目录（会同步上云）。现在 `artifacts.js` 识别云同步根——`%OneDrive%` / `%OneDriveConsumer%` / `%OneDriveCommercial%`、用户目录下的 `OneDrive*` / `Dropbox*` / `Google Drive*` / `iCloud*` / `Nutstore*` / `坚果云*`，以及 `artifactSyncDirs` 里补充的目录——并沿用「配置校验而不是读时拒绝」：`artifactAllowDirs` 里落在其中的条目只有被 `artifactAllowedSyncDirs` 覆盖时才生效且仅限显式 `dir`，否则列入 `state.policy.artifact.rejected`（原因注明云同步目录）；`artifactDefaultDir` 指向云同步目录一律拒绝，唯一可用目录是云同步目录时不再自动回退；敏感根的拒绝优先于放行。`vault_transports` 回显生效的默认目录、可写目录与被拒目录。残余：识别不到的同步盘按本地目录处理；已放行目录写入后无法撤回上传。回归测试在 `test/artifact-sync.mjs`。
+
+0.6.3 变更：设置页可以修改认证方式、hosts、methods、commands 和附加字段，修正配置不再要求删除重建或重填 secret。ID 与 `level` 仍不可变，不能通过编辑把 `sealed` / `ephemeral` 降级成 `controlled`。hosts/methods 等使用策略只接受浏览器页面令牌或 Desktop 认证 Peer 的修改，伪造旧来源头不能放宽 sealed 白名单；模型工具没有管理写接口。附加字段采用 patch 语义，未回显的旧值不会因编辑 hosts 而被清空。IMAP 在 hosts 只有通配符、或仅有 `account` / `account_id` 而没有登录名字段时给出具体修复提示。
 
 ## 处理原则
 

@@ -126,7 +126,7 @@ function callApi(method, params, options = {}) {
         resolvePromise({ status: res.statusCode, body: JSON.parse(data) })
       },
     }
-    routes[0].handler(req, res)
+    routes[0].handler(req, res, options.peer)
   })
 }
 
@@ -405,20 +405,87 @@ try {
   })
   check('short secret rejected', shortSecret.body.ok === false && String(shortSecret.body.error).includes('8'), JSON.stringify(shortSecret.body))
 
-  const downgrade = await callApi('save', {
-    id: 'test-token', label: '改名但不许改策略', level: 'sealed',
-    auth: { type: 'basic' }, hosts: ['evil.example'], methods: ['POST'], commands: [],
+  const edited = await callApi('save', {
+    id: 'test-token', label: '编辑常规信息', level: 'sealed', kind: 'api-key',
+    auth: { type: 'basic', username: 'edited-user' },
+    hosts: ['127.0.0.1', 'imap.example.com'], methods: ['GET', 'POST', 'DELETE'],
+    commands: ['curl', 'git', 'custom'], meta: { account_id: 'acct-123' },
   })
-  const downgraded = downgrade.body.value?.item
+  const editedItem = edited.body.value?.item
   check(
-    'existing policy fields are immutable',
-    downgrade.body.ok === true
-      && downgraded.level === 'controlled'
-      && downgraded.hosts.join(',') === '127.0.0.1,api.github.com'
-      && downgraded.methods.join(',') === 'GET,POST'
-      && downgraded.auth.type === 'bearer'
-      && downgraded.label === '改名但不许改策略',
-    JSON.stringify(downgraded),
+    'existing privacy level remains immutable',
+    edited.body.ok === true && editedItem.level === 'controlled',
+    JSON.stringify(editedItem),
+  )
+  check(
+    'settings edit updates regular fields without a secret',
+    editedItem.label === '编辑常规信息'
+      && editedItem.kind === 'api-key'
+      && editedItem.hosts.join(',') === '127.0.0.1,imap.example.com'
+      && editedItem.methods.join(',') === 'GET,POST,DELETE'
+      && editedItem.commands.join(',') === 'curl,git,custom'
+      && editedItem.auth.type === 'basic'
+      && editedItem.auth.username === 'edited-user'
+      && JSON.stringify(edited).includes(SECRET) === false,
+    JSON.stringify(editedItem),
+  )
+  const invalidEdit = await callApi('save', {
+    id: 'test-token', label: '不应生效', hosts: ['https://bad.example/path'],
+  })
+  check('invalid host edit is rejected explicitly', invalidEdit.body.ok === false && String(invalidEdit.body.error).includes('host 不合法'), JSON.stringify(invalidEdit.body))
+  const forgedPolicyEdit = await callApi('save', {
+    id: 'test-token', label: '不应生效', hosts: ['evil.example'], methods: ['DELETE'],
+  }, { withoutToken: true })
+  const afterForgedEdit = await callApi('state')
+  const afterForgedItem = afterForgedEdit.body.value.items.find((item) => item.id === 'test-token')
+  check(
+    'forged source header cannot widen an existing credential policy',
+    forgedPolicyEdit.status === 403
+      && forgedPolicyEdit.body.ok === false
+      && String(forgedPolicyEdit.body.error).includes('Desktop Peer')
+      && afterForgedItem.label === '编辑常规信息'
+      && afterForgedItem.hosts.join(',') === '127.0.0.1,imap.example.com',
+    JSON.stringify(forgedPolicyEdit),
+  )
+  const desktopPeerEdit = await callApi('save', {
+    id: 'test-token', label: '测试 PAT', hosts: ['127.0.0.1', 'api.github.com'], methods: ['GET', 'POST'],
+  }, { withoutToken: true, peer: { principal: 'desktop-test' } })
+  check(
+    'authenticated Desktop Peer can edit policy without a page token',
+    desktopPeerEdit.body.ok === true && desktopPeerEdit.body.value.item.hosts.join(',') === '127.0.0.1,api.github.com',
+    JSON.stringify(desktopPeerEdit.body),
+  )
+  const restored = await callApi('save', {
+    id: 'test-token', label: '测试 PAT', kind: 'token',
+    auth: { type: 'bearer', name: '', username: '' },
+    hosts: ['127.0.0.1', 'api.github.com'], methods: ['GET', 'POST'], commands: ['curl', 'git'],
+  })
+  check('regular settings can be corrected again without rotating the secret', restored.body.ok === true && restored.body.value.item.auth.type === 'bearer', JSON.stringify(restored.body))
+  const metaEdited = await callApi('save', {
+    id: 'test-token', label: '测试 PAT', metaPatch: { username: 'hidden-new-name' },
+  })
+  const metaEditState = await callApi('state')
+  const metaEditedItem = metaEditState.body.value.items.find((item) => item.id === 'test-token')
+  check(
+    'metaPatch preserves hidden fields without exposing their values',
+    metaEdited.body.ok === true
+      && JSON.stringify(metaEdited.body).includes('acct-123') === false
+      && JSON.stringify(metaEdited.body).includes('hidden-new-name') === false
+      && metaEditedItem.fields.includes('account_id')
+      && metaEditedItem.fields.includes('username')
+      && JSON.stringify(metaEditState.body).includes('acct-123') === false
+      && JSON.stringify(metaEditState.body).includes('hidden-new-name') === false,
+    JSON.stringify(metaEditedItem),
+  )
+  const metaRemoved = await callApi('save', {
+    id: 'test-token', label: '测试 PAT', metaPatch: {}, metaRemove: ['username'],
+  })
+  const metaRemoveState = await callApi('state')
+  const metaRemovedItem = metaRemoveState.body.value.items.find((item) => item.id === 'test-token')
+  check(
+    'metaRemove deletes only the named field',
+    metaRemoved.body.ok === true && !metaRemovedItem.fields.includes('username') && metaRemovedItem.fields.includes('account_id'),
+    JSON.stringify(metaRemovedItem),
   )
 
   const storePath = join(home, 'secret-vault', 'vault.dpapi')
@@ -491,6 +558,22 @@ try {
     secret: extraSecret, hosts: ['127.0.0.1'], methods: ['GET', 'POST'], commands: [],
   })
   check('save sealed item', sealed.body.ok === true && sealed.body.value.item.level === 'sealed', JSON.stringify(sealed.body))
+
+  const sealedHostRemoval = await callApi('save', {
+    id: 'sealed-token', label: '密封 token', level: 'controlled', hosts: [],
+  })
+  check('sealed edit cannot remove every host', sealedHostRemoval.body.ok === false && String(sealedHostRemoval.body.error).includes('至少配置一个'), JSON.stringify(sealedHostRemoval.body))
+  const sealedRegularEdit = await callApi('save', {
+    id: 'sealed-token', label: '密封 token', level: 'controlled',
+    hosts: ['127.0.0.1', 'api.example.com'], methods: ['GET', 'POST'],
+  })
+  check(
+    'sealed edit allows regular changes but cannot downgrade its level',
+    sealedRegularEdit.body.ok === true
+      && sealedRegularEdit.body.value.item.level === 'sealed'
+      && sealedRegularEdit.body.value.item.hosts.join(',') === '127.0.0.1,api.example.com',
+    JSON.stringify(sealedRegularEdit.body),
+  )
 
   check('vault_gh tool registered', typeof tools.vault_gh === 'object' && typeof tools.vault_gh.execute === 'function')
   const ghSealed = await tools.vault_gh.execute(
@@ -719,6 +802,42 @@ try {
   const imapCall = (args, exec) => tools.vault_imap.execute(args, exec ?? { signal: new AbortController().signal, callId: 'imap-call' })
   const imapError = async (args, exec) => imapCall(args, exec).then(() => null, (error) => error.message)
   const imapSecret = `billing@example.com,${IMAP_PASSWORD}`
+
+  const wildcardImapSave = await callApi('save', {
+    id: 'imap-wildcard', label: 'IMAP 通配符', level: 'sealed', kind: 'password',
+    secret: imapSecret, hosts: ['*.example.com'], methods: ['GET'],
+  })
+  check('save wildcard-only IMAP fixture', wildcardImapSave.body.ok === true)
+  const wildcardImapError = await imapError({ id: 'imap-wildcard', action: 'list' })
+  check(
+    'IMAP wildcard-only error names the wildcard and a concrete example',
+    wildcardImapError !== null
+      && wildcardImapError.includes('*.example.com')
+      && wildcardImapError.includes('具体主机')
+      && wildcardImapError.includes('imap.qq.com'),
+    String(wildcardImapError),
+  )
+  const concreteImapEdit = await callApi('save', {
+    id: 'imap-wildcard', label: 'IMAP 通配符', hosts: ['127.0.0.1'],
+    meta: { imap_host: '127.0.0.1', imap_port: String(imapNormal.port) },
+  })
+  check('IMAP hosts can be fixed without re-entering its secret', concreteImapEdit.body.ok === true, JSON.stringify(concreteImapEdit.body))
+  const concreteImapList = await imapCall({ id: 'imap-wildcard', action: 'list' })
+  check('IMAP works after editing hosts while retaining the secret', concreteImapList.action === 'list' && concreteImapList.mailboxes.length === 3)
+  await callApi('delete', { id: 'imap-wildcard' })
+
+  await callApi('save', {
+    id: 'imap-account-field', label: 'IMAP 字段提示', level: 'sealed', kind: 'password',
+    secret: IMAP_PASSWORD, hosts: ['127.0.0.1'], methods: ['GET'],
+    meta: { account_id: 'billing@example.com', imap_host: '127.0.0.1', imap_port: String(imapNormal.port) },
+  })
+  const accountFieldError = await imapError({ id: 'imap-account-field', action: 'list' })
+  check(
+    'IMAP account_id mismatch points to username instead of silently ignoring it',
+    accountFieldError !== null && accountFieldError.includes('username') && accountFieldError.includes('account_id'),
+    String(accountFieldError),
+  )
+  await callApi('delete', { id: 'imap-account-field' })
 
   const savedImap = await callApi('save', {
     id: 'imap-sealed', label: 'QQ 邮箱 账单', level: 'sealed', kind: 'password',
